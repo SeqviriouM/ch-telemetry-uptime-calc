@@ -9,9 +9,11 @@
   "author": "Fedorenkov Roman <suffering123494@yandex.ru>",
   "scripts": {
     "lint": "npm-run-all --parallel lint:*",
-    "lint:js": "eslint src --quiet",
-    "lint:prettier": "prettier --check 'src/**/*.{js,jsx,ts,tsx}'",
-    "start": "node src/index"
+    "lint:js": "eslint src test --quiet",
+    "lint:prettier": "prettier --check '{src,test}/**/*.{js,jsx,ts,tsx}'",
+    "start": "node src/index",
+    "backfill": "node src/backfill",
+    "test": "node --test"
   },
   "dependencies": {
     "@clickhouse/client": "^1.11.1",
