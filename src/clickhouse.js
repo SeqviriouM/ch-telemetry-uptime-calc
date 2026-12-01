@@ -57,7 +57,14 @@ async function getMissingUptimeData(clickhouse, date, uptimeData) {
         format: 'JSONEachRow',
     });
 
-    for (const stored of await result.json()) {
+    const storedRows = await result.json();
+    if (uptimeData.length === 0 && storedRows.length > 0) {
+        throw new Error(
+            `No telemetry for ${date}, but ${storedRows.length} uptime rows are already stored`,
+        );
+    }
+
+    for (const stored of storedRows) {
         const id = key(stored);
         const expected = missing.get(id);
         if (

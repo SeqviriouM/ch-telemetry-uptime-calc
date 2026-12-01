@@ -9,11 +9,11 @@ async function backfill(calculateDay) {
     const to = moment(getEnv('TO_DATE'), 'YYYY-MM-DD', true);
 
     if (!from.isValid()) {
-        throw new Error('FROM_DATE must be valid dates in YYYY-MM-DD format');
+        throw new Error('FROM_DATE must be a valid date in YYYY-MM-DD format');
     }
 
     if (!to.isValid()) {
-        throw new Error('TO_DATE must be valid dates in YYYY-MM-DD format');
+        throw new Error('TO_DATE must be a valid date in YYYY-MM-DD format');
     }
 
     if (from.isAfter(to) || !to.isBefore(moment(), 'day')) {
