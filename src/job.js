@@ -1,7 +1,6 @@
-const _ = require('lodash');
 const moment = require('moment');
 
-const {getDataFromClickhouse, insertMissingUptimeData} = require('./clickhouse');
+const {streamTelemetryBatches, insertMissingUptimeData} = require('./clickhouse');
 
 async function calculateUptime(daysAgo = 1) {
     const day = moment().subtract(daysAgo, 'days');
@@ -10,120 +9,82 @@ async function calculateUptime(daysAgo = 1) {
 }
 
 async function calculateUptimeForDate(targetDate) {
-    console.log(`Calculating uptime for date: ${targetDate.format('YYYY-MM-DD')}`);
-
-    const clickhouseData = await getDataFromClickhouse(targetDate);
-
-    if (!clickhouseData || clickhouseData.length === 0) {
-        console.log('No data found for the target date');
-        return [];
-    }
-
-    console.log(`Processing ${clickhouseData.length} records`);
-
-    // Фильтруем данные, исключая записи с пустыми service или action
-    const filteredData = clickhouseData.filter(
-        (item) =>
-            item.service && item.service.trim() !== '' && item.action && item.action.trim() !== '',
-    );
-
-    console.log(
-        `After filtering: ${filteredData.length} records (removed ${
-            clickhouseData.length - filteredData.length
-        } records with empty service or action)`,
-    );
-
-    // Группируем данные по сервису и действию
-    const groupedData = _.groupBy(filteredData, ({service, action}) =>
-        JSON.stringify([service, action]),
-    );
+    const date = targetDate.format('YYYY-MM-DD');
+    console.log(`Calculating uptime for date: ${date}`);
 
     const uptimeResults = [];
+    const actionMinutes = new Map();
+    const serviceMinutes = new Set();
+    const serviceDownMinutes = new Set();
+    let readRows = 0;
+    let skippedRows = 0;
+    let service;
+    let action;
 
-    // Для расчета uptime по сервису
-    const serviceMinutesMap = Object.create(null);
-
-    for (const records of Object.values(groupedData)) {
-        const {service, action} = records[0];
-
-        console.log(`Processing ${service}:${action} with ${records.length} records`);
-
-        // Группируем записи по минутам
-        const recordsByMinute = _.groupBy(records, (record) => {
-            return moment(record.timestamp).format('YYYY-MM-DD HH:mm');
+    function addResult(resultAction, totalMinutes, downMinutes) {
+        const uptime = ((totalMinutes - downMinutes) / totalMinutes) * 100;
+        uptimeResults.push({
+            timestamp: targetDate.valueOf(),
+            service,
+            action: resultAction,
+            uptimePercentage: Math.round(uptime * 100) / 100,
+            totalMinutes,
+            downMinutes,
         });
+    }
 
-        let totalMinutes = 0;
+    function finishAction() {
         let downMinutes = 0;
-
-        // Инициализируем структуру для хранения данных по сервису, если её ещё нет
-        if (!serviceMinutesMap[service]) {
-            serviceMinutesMap[service] = {
-                downMinutes: {}, // Минуты, в которых была недоступна хотя бы одна ручка
-                totalMinutes: new Set(), // Все минуты, в которые был хотя бы один запрос
-            };
-        }
-
-        // Анализируем каждую минуту
-        for (const [minute, minuteRecords] of Object.entries(recordsByMinute)) {
-            totalMinutes++;
-            serviceMinutesMap[service].totalMinutes.add(minute);
-
-            // Подсчитываем общее количество запросов и количество 5xx ошибок
-            const totalRequests = minuteRecords.length;
-            const errorRequests = minuteRecords.filter(
-                (record) => record.responseStatus >= 500 && record.responseStatus < 600,
-            ).length;
-
-            // Вычисляем процент ошибок
-            const errorPercentage = (errorRequests / totalRequests) * 100;
-
-            // Если процент ошибок больше 5%, считаем минуту недоступной
-            const isMinuteDown = errorPercentage > 5;
-            if (isMinuteDown) {
+        for (const [minute, counts] of actionMinutes) {
+            serviceMinutes.add(minute);
+            if (counts.errors * 20 > counts.requests) {
                 downMinutes++;
-                // Отмечаем минуту как недоступную для сервиса
-                serviceMinutesMap[service].downMinutes[minute] = false;
+                serviceDownMinutes.add(minute);
             }
         }
-
-        // Вычисляем uptime в процентах
-        const uptimePercentage =
-            totalMinutes > 0 ? ((totalMinutes - downMinutes) / totalMinutes) * 100 : 100;
-
-        const uptimeData = {
-            timestamp: targetDate.valueOf(),
-            service,
-            action,
-            uptimePercentage: Math.round(uptimePercentage * 100) / 100, // Округляем до 2 знаков
-            totalMinutes: totalMinutes,
-            downMinutes: downMinutes,
-        };
-
-        uptimeResults.push(uptimeData);
+        addResult(action, actionMinutes.size, downMinutes);
+        actionMinutes.clear();
     }
 
-    // Рассчитываем uptime для каждого сервиса в целом
-    for (const [service, data] of Object.entries(serviceMinutesMap)) {
-        const totalMinutes = data.totalMinutes.size;
-        const downMinutes = Object.keys(data.downMinutes).length;
+    // Запрос сортирует по service и action, поэтому завершённую группу можно сразу освободить.
+    for await (const batch of streamTelemetryBatches(targetDate)) {
+        readRows += batch.length;
+        for (const row of batch) {
+            const record = row.json();
+            if (!record.service?.trim() || !record.action?.trim()) {
+                skippedRows++;
+                continue;
+            }
 
-        // Вычисляем uptime в процентах для сервиса
-        const serviceUptimePercentage =
-            totalMinutes > 0 ? ((totalMinutes - downMinutes) / totalMinutes) * 100 : 100;
+            if (actionMinutes.size && (record.service !== service || record.action !== action)) {
+                finishAction();
+                if (record.service !== service) {
+                    addResult('*', serviceMinutes.size, serviceDownMinutes.size);
+                    serviceMinutes.clear();
+                    serviceDownMinutes.clear();
+                }
+            }
 
-        const serviceUptimeData = {
-            timestamp: targetDate.valueOf(),
-            service,
-            action: '*', // Специальное значение для обозначения всего сервиса
-            uptimePercentage: Math.round(serviceUptimePercentage * 100) / 100, // Округляем до 2 знаков
-            totalMinutes: totalMinutes,
-            downMinutes: downMinutes,
-        };
-
-        uptimeResults.push(serviceUptimeData);
+            service = record.service;
+            action = record.action;
+            const minute = moment(record.timestamp).format('YYYY-MM-DD HH:mm');
+            let counts = actionMinutes.get(minute);
+            if (!counts) {
+                counts = {requests: 0, errors: 0};
+                actionMinutes.set(minute, counts);
+            }
+            counts.requests++;
+            if (record.responseStatus >= 500 && record.responseStatus < 600) {
+                counts.errors++;
+            }
+        }
     }
 
+    if (actionMinutes.size) {
+        finishAction();
+        addResult('*', serviceMinutes.size, serviceDownMinutes.size);
+    }
+    console.log(`Telemetry for ${date}: read=${readRows} skipped=${skippedRows}`);
     return uptimeResults;
 }
 

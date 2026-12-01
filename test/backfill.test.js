@@ -55,11 +55,10 @@ test('resuming a partially written day inserts only missing results', async (t) 
     const telemetry = [{service, action, timestamp: '2024-02-29 12:00:00', responseStatus: 200}];
     const fakeClient = {
         query: async ({query, query_params: params}) => {
-            if (!params) {
-                assert.match(query, /2024-02-29/);
-                return {json: async () => telemetry};
-            }
             assert.equal(params.date, '2024-02-29');
+            if (query.includes('ORDER BY service, action')) {
+                return {stream: () => [telemetry.map((record) => ({json: () => record}))]};
+            }
             return {json: async () => stored};
         },
         insert: async ({values}) => {

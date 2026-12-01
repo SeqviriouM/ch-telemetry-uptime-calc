@@ -19,24 +19,25 @@ function createClickhouseClient() {
     });
 }
 
-async function getDataFromClickhouse(targetDate, timestampColumn = 'timestamp') {
+async function* streamTelemetryBatches(targetDate, timestampColumn = 'timestamp') {
     const clickhouse = createClickhouseClient();
     const date = targetDate.format('YYYY-MM-DD');
 
     try {
         const query = `
-            SELECT service, action, responseStatus, timestamp 
-            FROM ${CH_DATABASE}.${CH_TABLE} 
-            WHERE toDate(${timestampColumn}) = '${date}' 
-            ORDER BY ${timestampColumn} ASC
+            SELECT service, action, responseStatus, timestamp
+            FROM ${CH_DATABASE}.${CH_TABLE}
+            WHERE toDate(${timestampColumn}) = {date:Date}
+            ORDER BY service, action
         `;
 
         const resultSet = await clickhouse.query({
             query,
+            query_params: {date},
             format: 'JSONEachRow',
         });
 
-        return await resultSet.json();
+        yield* resultSet.stream();
     } finally {
         await clickhouse.close();
     }
@@ -118,6 +119,6 @@ async function insertMissingUptimeData(targetDate, uptimeData, maxAttempts = 1) 
 }
 
 module.exports = {
-    getDataFromClickhouse,
+    streamTelemetryBatches,
     insertMissingUptimeData,
 };
