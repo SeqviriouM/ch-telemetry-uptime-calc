@@ -1,18 +1,22 @@
 const _ = require('lodash');
 const moment = require('moment');
 
-const {getDataFromClickhouse, insertUptimeData} = require('./clickhouse');
+const {getDataFromClickhouse, insertMissingUptimeData} = require('./clickhouse');
 
 async function calculateUptime(daysAgo = 1) {
-    const targetDate = moment().subtract(daysAgo, 'days');
+    const day = moment().subtract(daysAgo, 'days');
+    const rows = await calculateUptimeForDate(day);
+    await insertMissingUptimeData(day, rows, 3);
+}
 
+async function calculateUptimeForDate(targetDate) {
     console.log(`Calculating uptime for date: ${targetDate.format('YYYY-MM-DD')}`);
 
     const clickhouseData = await getDataFromClickhouse(targetDate);
 
     if (!clickhouseData || clickhouseData.length === 0) {
         console.log('No data found for the target date');
-        return;
+        return [];
     }
 
     console.log(`Processing ${clickhouseData.length} records`);
@@ -30,15 +34,17 @@ async function calculateUptime(daysAgo = 1) {
     );
 
     // Группируем данные по сервису и действию
-    const groupedData = _.groupBy(filteredData, (item) => `${item.service}:${item.action}`);
+    const groupedData = _.groupBy(filteredData, ({service, action}) =>
+        JSON.stringify([service, action]),
+    );
 
     const uptimeResults = [];
 
     // Для расчета uptime по сервису
-    const serviceMinutesMap = {};
+    const serviceMinutesMap = Object.create(null);
 
-    for (const [serviceAction, records] of Object.entries(groupedData)) {
-        const [service, action] = serviceAction.split(':');
+    for (const records of Object.values(groupedData)) {
+        const {service, action} = records[0];
 
         console.log(`Processing ${service}:${action} with ${records.length} records`);
 
@@ -118,18 +124,10 @@ async function calculateUptime(daysAgo = 1) {
         uptimeResults.push(serviceUptimeData);
     }
 
-    // Записываем результаты в ClickHouse
-    if (uptimeResults.length > 0) {
-        console.log(`Inserting ${uptimeResults.length} uptime records into ClickHouse`);
-
-        await insertUptimeData(uptimeResults);
-
-        console.log('Uptime calculation completed successfully');
-    } else {
-        console.log('No uptime data to insert');
-    }
+    return uptimeResults;
 }
 
 module.exports = {
     calculateUptime,
+    calculateUptimeForDate,
 };
